@@ -31,6 +31,7 @@ export class Motorcycle {
 
   private readonly fallbackBodyGroup: THREE.Group;
   private externalModelGroup: THREE.Group | null = null;
+  private externalModelOwnsResources = false;
   private readonly tailLightMat: THREE.MeshStandardMaterial;
   private readonly headlightMat: THREE.MeshStandardMaterial;
   private readonly headlightSpot: THREE.SpotLight;
@@ -583,12 +584,12 @@ export class Motorcycle {
       loader.parse(buffer, '', resolve, reject);
     });
 
-    const meshCount = this.installNormalizedModel(gltf.scene);
+    const meshCount = this.installNormalizedModel(gltf.scene, true);
     void assetManager;
     return {name: 'Özel Model', meshCount};
   }
 
-  private installNormalizedModel(rawModel: THREE.Group): number {
+  private installNormalizedModel(rawModel: THREE.Group, ownsResources = false): number {
     // Wrap in a pivot so centering & scaling remain clean when rotating yaw
     const pivot = new THREE.Group();
     pivot.name = 'CustomMotorcyclePivot';
@@ -654,9 +655,10 @@ export class Motorcycle {
     pivot.add(rawModel);
 
     if (this.externalModelGroup) {
-      this.leanPivot.remove(this.externalModelGroup);
+      this.clearCustomModel();
     }
     this.externalModelGroup = pivot;
+    this.externalModelOwnsResources = ownsResources;
     this.fallbackBodyGroup.visible = false;
     this.leanPivot.add(pivot);
     return meshCount;
@@ -681,14 +683,38 @@ export class Motorcycle {
   public clearCustomModel(): void {
     if (this.externalModelGroup) {
       this.leanPivot.remove(this.externalModelGroup);
-      this.externalModelGroup.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry?.dispose();
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          mats.forEach((m) => m?.dispose?.());
-        }
-      });
+
+      // Cached GLTF clones share GPU resources. Dispose only models parsed from
+      // a user buffer, which are exclusively owned by this motorcycle instance.
+      if (this.externalModelOwnsResources) {
+        const disposedTextures = new Set<THREE.Texture>();
+        const disposedMaterials = new Set<THREE.Material>();
+        const disposedGeometries = new Set<THREE.BufferGeometry>();
+        this.externalModelGroup.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          if (child.geometry && !disposedGeometries.has(child.geometry)) {
+            disposedGeometries.add(child.geometry);
+            child.geometry.dispose();
+          }
+          const materials = Array.isArray(child.material) ? child.material : [child.material];
+          for (const material of materials) {
+            if (!material || disposedMaterials.has(material)) continue;
+            disposedMaterials.add(material);
+            for (const value of Object.values(material)) {
+              if (value && typeof value === 'object' && 'isTexture' in value) {
+                const texture = value as THREE.Texture;
+                if (!disposedTextures.has(texture)) {
+                  disposedTextures.add(texture);
+                  texture.dispose();
+                }
+              }
+            }
+            material.dispose();
+          }
+        });
+      }
       this.externalModelGroup = null;
+      this.externalModelOwnsResources = false;
     }
     this.fallbackBodyGroup.visible = true;
     this.customModelYawDeg = 0;
