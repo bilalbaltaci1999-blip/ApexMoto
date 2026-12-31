@@ -599,6 +599,30 @@ export class Motorcycle {
         meshCount += 1;
         child.castShadow = true;
         child.receiveShadow = true;
+
+        // Preserve the artist-authored materials while improving texture clarity
+        // on mobile devices. Never replace the GLB's original paint or maps.
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        for (const material of materials) {
+          const texturedMaterial = material as THREE.MeshStandardMaterial;
+          const maps = [
+            texturedMaterial.map,
+            texturedMaterial.normalMap,
+            texturedMaterial.roughnessMap,
+            texturedMaterial.metalnessMap,
+            texturedMaterial.emissiveMap,
+            texturedMaterial.aoMap,
+          ];
+          for (const texture of maps) {
+            if (texture) texture.anisotropy = Math.max(texture.anisotropy, 4);
+          }
+          if ('envMapIntensity' in texturedMaterial) {
+            texturedMaterial.envMapIntensity = Math.max(
+              texturedMaterial.envMapIntensity ?? 1,
+              1,
+            );
+          }
+        }
       }
     });
 
