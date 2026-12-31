@@ -61,6 +61,22 @@ export default defineConfig(() => {
           skipWaiting: true,
           runtimeCaching: [
             {
+              // The bundled Yamaha model is large, so cache it on first use
+              // rather than precaching it during service-worker installation.
+              urlPattern: /\\.glb(?:$|\\?)/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'apexmoto-3d-models',
+                expiration: {
+                  maxEntries: 4,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
