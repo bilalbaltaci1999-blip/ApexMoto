@@ -360,6 +360,35 @@ export class AssetManager {
   }
 
   public dispose(): void {
+    const disposedTextures = new Set<THREE.Texture>();
+    const disposedMaterials = new Set<THREE.Material>();
+    const disposedGeometries = new Set<THREE.BufferGeometry>();
+
+    for (const model of this.models.values()) {
+      model.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        if (child.geometry && !disposedGeometries.has(child.geometry)) {
+          disposedGeometries.add(child.geometry);
+          child.geometry.dispose();
+        }
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        for (const material of materials) {
+          if (!material || disposedMaterials.has(material)) continue;
+          disposedMaterials.add(material);
+          for (const value of Object.values(material)) {
+            if (value && typeof value === 'object' && 'isTexture' in value) {
+              const texture = value as THREE.Texture;
+              if (!disposedTextures.has(texture)) {
+                disposedTextures.add(texture);
+                texture.dispose();
+              }
+            }
+          }
+          material.dispose();
+        }
+      });
+    }
+
     this.textures.forEach((tex) => tex.dispose());
     this.textures.clear();
     this.materials.forEach((mat) => mat.dispose());
