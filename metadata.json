@@ -1,0 +1,6 @@
+{
+  "name": "ApexMoto",
+  "description": "Açık dünya 3D motosiklet simülatörü — Three.js, modüler fizik altyapısı, mobil kontroller ve PWA desteği.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
