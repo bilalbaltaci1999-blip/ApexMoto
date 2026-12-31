@@ -151,6 +151,28 @@ export class Game {
 
       this.motorcycle = new Motorcycle(this.assetManager);
       this.motorcycle.setNightMode(snap.timeOfDay);
+
+      // Bundle the repository's real Yamaha R25 GLB with Vite so production builds
+      // load the same model as development instead of silently showing the fallback.
+      this.state.patch({
+        loadingProgress: 56,
+        loadingStage: 'Yamaha R25 modeli yükleniyor...',
+      });
+      const bundledMotorcycleUrl = new URL(
+        '../../Meshy_AI_Yamaha_YZF_R25_Sportbike_20261229_image-to-3d-texture_remesh_tri.glb',
+        import.meta.url,
+      ).href;
+      const externalModelLoaded = await this.motorcycle.tryLoadExternalGLB(
+        this.assetManager,
+        bundledMotorcycleUrl,
+      );
+      if (!externalModelLoaded) {
+        this.state.patch({
+          warningMessage:
+            'Yamaha R25 modeli yüklenemedi; geçici yedek motor gösteriliyor.',
+        });
+      }
+
       this.sceneManager.scene.add(this.motorcycle.root);
       this.vehicleController = new VehicleController(this.motorcycle);
 
@@ -281,10 +303,9 @@ export class Game {
     this.playerPosScratch.set(s.x, s.y, s.z);
     this.sceneManager.updateFollowTarget(this.playerPosScratch);
 
-    // Hide procedural rider in cockpit view or when a custom GLB motorcycle is active
-    this.motorcycle.rider.setVisible(
-      this.cameraManager.getMode() !== 'rider' && !this.motorcycle.hasCustomModel(),
-    );
+    // The bundled GLB is the motorcycle, not a rider. Keep the rider visible
+    // in third-person mode even when the external motorcycle model is active.
+    this.motorcycle.rider.setVisible(this.cameraManager.getMode() !== 'rider');
     this.cameraManager.update(dt, this.motorcycle, s, this.worldManager);
 
     // Rear tire world position for smoke / skid marks
