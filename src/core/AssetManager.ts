@@ -54,9 +54,27 @@ export class AssetManager {
     return mat;
   }
 
+  private cloneGLTFInstance(source: THREE.Group): THREE.Group {
+    const clone = source.clone(true);
+    clone.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        if (child.geometry instanceof THREE.BufferGeometry) {
+          child.geometry = child.geometry.clone();
+        }
+        if (Array.isArray(child.material)) {
+          child.material = child.material.map((m) => (m ? m.clone() : m));
+        } else if (child.material) {
+          child.material = child.material.clone();
+        }
+      }
+    });
+    return clone;
+  }
+
   /**
    * Loads an external GLB/GLTF model with retry support and caching.
-   * Returns null gracefully when unavailable so callers can use fallback geometry.
+   * Returns a cloned hierarchy with independent geometry/material instances
+   * (sharing decoded GPU textures owned by AssetManager) so disposal is safe.
    */
   public async loadGLTFModel(
     key: string,
@@ -64,7 +82,7 @@ export class AssetManager {
     maxRetries = 2,
   ): Promise<THREE.Group | null> {
     const cached = this.models.get(key);
-    if (cached) return cached.clone(true);
+    if (cached) return this.cloneGLTFInstance(cached);
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -72,7 +90,7 @@ export class AssetManager {
           this.gltfLoader.load(url, resolve, undefined, reject);
         });
         this.models.set(key, gltf.scene);
-        return gltf.scene.clone(true);
+        return this.cloneGLTFInstance(gltf.scene);
       } catch (err) {
         if (attempt === maxRetries) {
           console.warn(`[AssetManager] Model yüklenemedi (${url}):`, err);
@@ -393,6 +411,25 @@ export class AssetManager {
     this.textures.clear();
     this.materials.forEach((mat) => mat.dispose());
     this.materials.clear();
+    this.models.forEach((model) => {
+      model.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry?.dispose();
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          mats.forEach((m) => {
+            if (!m) return;
+            if (m instanceof THREE.MeshStandardMaterial) {
+              m.map?.dispose();
+              m.normalMap?.dispose();
+              m.roughnessMap?.dispose();
+              m.metalnessMap?.dispose();
+              m.emissiveMap?.dispose();
+            }
+            m.dispose();
+          });
+        }
+      });
+    });
     this.models.clear();
     this.textureSet = null;
   }

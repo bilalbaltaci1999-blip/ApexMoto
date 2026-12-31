@@ -104,6 +104,20 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /\/assets\/models\/.*\.(glb|gltf)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'moto-models-cache',
+                expiration: {
+                  maxEntries: 4,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

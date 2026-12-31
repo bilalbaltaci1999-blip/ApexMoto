@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import type {QualityPreset} from '../config/GameConfig';
 import {QUALITY_PRESETS, WORLD_CONFIG} from '../config/GameConfig';
 
@@ -27,51 +26,97 @@ const TIME_PALETTES: Record<TimeOfDay, TimePalette> = {
     zenith: WORLD_CONFIG.skyZenithColor,
     horizon: WORLD_CONFIG.skyHorizonColor,
     ground: WORLD_CONFIG.skyGroundColor,
-    sunColor: 0xfff0d4,
-    sunIntensity: 2.35,
+    sunColor: 0xfff2d8,
+    sunIntensity: 2.45,
     sunPos: [65, 110, 45],
-    hemiSky: 0xaad0f5,
-    hemiGround: 0x4b473f,
-    hemiIntensity: 0.92,
-    rimColor: 0x9fc5ff,
-    rimIntensity: 0.52,
-    envIntensity: 0.65,
+    hemiSky: 0x8cc2f2,
+    hemiGround: 0x262930,
+    hemiIntensity: 0.78,
+    rimColor: 0x7cb0f5,
+    rimIntensity: 0.42,
+    envIntensity: 0.58,
     fogScale: 1.0,
-    exposure: 1.08,
+    exposure: 1.04,
   },
   sunset: {
     zenith: 0x263459,
     horizon: 0xe6955e,
-    ground: 0x2b2224,
+    ground: 0x241d20,
     sunColor: 0xffa65e,
-    sunIntensity: 2.55,
+    sunIntensity: 2.45,
     sunPos: [120, 26, -65],
-    hemiSky: 0xf0a67a,
-    hemiGround: 0x3b2c32,
-    hemiIntensity: 0.72,
-    rimColor: 0x6b8fd4,
-    rimIntensity: 0.65,
-    envIntensity: 0.55,
+    hemiSky: 0xe69c72,
+    hemiGround: 0x282026,
+    hemiIntensity: 0.65,
+    rimColor: 0x5c80c4,
+    rimIntensity: 0.48,
+    envIntensity: 0.48,
     fogScale: 1.15,
     exposure: 1.05,
   },
   night: {
     zenith: 0x070d1c,
     horizon: 0x162238,
-    ground: 0x0a0d14,
+    ground: 0x090b10,
     sunColor: 0x8bb0e8,
     sunIntensity: 0.85,
     sunPos: [-55, 85, 50],
-    hemiSky: 0x2b4166,
-    hemiGround: 0x181c24,
-    hemiIntensity: 0.55,
+    hemiSky: 0x223456,
+    hemiGround: 0x11141a,
+    hemiIntensity: 0.52,
     rimColor: 0xf59e0b,
-    rimIntensity: 0.32,
-    envIntensity: 0.32,
+    rimIntensity: 0.3,
+    envIntensity: 0.28,
     fogScale: 1.28,
-    exposure: 1.22,
+    exposure: 1.18,
   },
 };
+
+/**
+ * Generates an authentic outdoor PMREM environment (deep sky blue overhead,
+ * soft daylight horizon band, warm sun glint, dark asphalt ground bounce)
+ * instead of Three.js's sterile pure-white indoor RoomEnvironment softboxes.
+ */
+function buildOutdoorEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+
+  const domeGeo = new THREE.SphereGeometry(20, 32, 16);
+  const domeMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vDir;
+      void main() {
+        float h = vDir.y;
+        vec3 zenith = vec3(0.14, 0.33, 0.68);
+        vec3 horizon = vec3(0.62, 0.72, 0.86);
+        vec3 ground = vec3(0.06, 0.07, 0.09);
+        vec3 col = h >= 0.0
+          ? mix(horizon, zenith, pow(clamp(h, 0.0, 1.0), 0.5))
+          : mix(horizon * 0.45, ground, pow(clamp(-h, 0.0, 1.0), 0.32));
+        vec3 sunDir = normalize(vec3(0.5, 0.75, 0.35));
+        float sunDot = max(dot(vDir, sunDir), 0.0);
+        col += vec3(1.0, 0.92, 0.78) * pow(sunDot, 48.0) * 1.9;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const dome = new THREE.Mesh(domeGeo, domeMat);
+  envScene.add(dome);
+
+  const tex = pmrem.fromScene(envScene, 0.035).texture;
+  domeGeo.dispose();
+  domeMat.dispose();
+  pmrem.dispose();
+  return tex;
+}
 
 export class SceneManager {
   public readonly scene: THREE.Scene;
@@ -107,11 +152,9 @@ export class SceneManager {
     this.fog = new THREE.FogExp2(WORLD_CONFIG.skyHorizonColor, preset.fogDensity);
     this.scene.fog = this.fog;
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    this.envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.envTexture = buildOutdoorEnvMap(renderer);
     this.scene.environment = this.envTexture;
     this.scene.environmentIntensity = TIME_PALETTES.day.envIntensity;
-    pmremGenerator.dispose();
 
     this.skyUniforms = {
       topColor: {value: new THREE.Color(WORLD_CONFIG.skyZenithColor)},

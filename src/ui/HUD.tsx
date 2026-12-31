@@ -255,7 +255,7 @@ export function HUD({
             </div>
           ) : (
             <div className="hidden lg:block text-[11px] font-medium text-slate-200/80 rounded-lg border border-white/10 bg-[#0b0f16]/72 px-3 py-1.5 whitespace-nowrap">
-              WASD Sür · Space Drift · Shift Boost · Q Tek Teker · T Zaman · M Ses
+              WASD Sür · Sürükle Kamera · Space Drift · Shift Boost · Q Tek Teker · T Zaman · M Ses
             </div>
           )}
         </div>

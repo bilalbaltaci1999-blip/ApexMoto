@@ -109,17 +109,30 @@ export class EffectsManager {
     skidIntensity: number,
     surfaceType: 'road' | 'sidewalk' | 'grass',
     boosting: boolean,
+    exhaustPop = 0,
   ): void {
     // Emit smoke/dust puffs behind rear tire
     const absSpeed = Math.abs(speed);
     const shouldEmitSmoke = skidIntensity > 0.18 || (surfaceType === 'grass' && absSpeed > 6) || boosting;
 
     if (shouldEmitSmoke) {
-      const rate = boosting ? 28 : skidIntensity > 0.35 ? 36 : 16;
+      const rate = boosting ? 32 : skidIntensity > 0.35 ? 36 : 16;
       this.smokeSpawnAcc += dt * rate;
       while (this.smokeSpawnAcc >= 1) {
         this.smokeSpawnAcc -= 1;
         this.spawnPuff(rearX, rearY + 0.16, rearZ, heading, surfaceType, boosting);
+      }
+    }
+
+    // Backfire exhaust pop spark & flame puff burst from right-side muffler tip
+    if (exhaustPop > 0.58) {
+      const cosH = Math.cos(heading);
+      const sinH = Math.sin(heading);
+      const tipX = rearX - cosH * 0.27 - sinH * 0.14;
+      const tipZ = rearZ + sinH * 0.27 - cosH * 0.14;
+      const count = exhaustPop > 0.85 ? 4 : 2;
+      for (let i = 0; i < count; i++) {
+        this.spawnBackfireSpark(tipX, rearY + 0.56, tipZ, heading, exhaustPop);
       }
     }
 
@@ -202,6 +215,36 @@ export class EffectsManager {
     } else {
       this.colorScratch.setHex(0xd4dae3);
     }
+    this.smokeMesh.setColorAt(idx, this.colorScratch);
+    if (this.smokeMesh.instanceColor) {
+      this.smokeMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private spawnBackfireSpark(
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    strength: number,
+  ): void {
+    const idx = this.smokeCursor;
+    this.smokeCursor = (this.smokeCursor + 1) % this.smokeCount;
+    const p = this.smokeParticles[idx];
+    p.active = true;
+    p.age = 0;
+    p.life = 0.16 + Math.random() * 0.14;
+    p.x = x + (Math.random() - 0.5) * 0.08;
+    p.y = y + (Math.random() - 0.5) * 0.08;
+    p.z = z + (Math.random() - 0.5) * 0.08;
+    const blast = 4.2 + strength * 4.5 + Math.random() * 2.2;
+    p.vx = -Math.sin(heading) * blast + (Math.random() - 0.5) * 1.8;
+    p.vy = 1.2 + Math.random() * 1.5;
+    p.vz = -Math.cos(heading) * blast + (Math.random() - 0.5) * 1.8;
+    p.scale = 0.34 + strength * 0.28;
+
+    const palette = [0xfff0b8, 0xf97316, 0xf59e0b, 0x38bdf8];
+    this.colorScratch.setHex(palette[Math.floor(Math.random() * palette.length)]);
     this.smokeMesh.setColorAt(idx, this.colorScratch);
     if (this.smokeMesh.instanceColor) {
       this.smokeMesh.instanceColor.needsUpdate = true;

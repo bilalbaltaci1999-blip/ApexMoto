@@ -64,8 +64,28 @@ export class CameraManager {
     this.camera.updateProjectionMatrix();
   }
 
+  public addLookDelta(dx: number, dy: number): void {
+    if (this.mode === 'third-person') {
+      this.thirdPerson.addOrbitDelta(dx, dy, this.sensitivity);
+    } else {
+      this.rider.addLookDelta(dx, dy, this.sensitivity);
+    }
+  }
+
+  public addZoomDelta(deltaY: number): void {
+    if (this.mode === 'third-person') {
+      this.thirdPerson.addZoomDelta(deltaY);
+    }
+  }
+
+  public resetLook(): void {
+    this.thirdPerson.resetOrbit();
+    this.rider.resetLook();
+  }
+
   public snapTo(state: PhysicsState): void {
     this.thirdPerson.snapTo(state, this.camera, this.baseFov);
+    this.rider.resetLook();
   }
 
   public update(

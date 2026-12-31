@@ -33,8 +33,16 @@ export interface PhysicsState {
   impactStrength: number; // 0..1 peak impact strength this step
   gear: number;
   rpmNormalized: number;
+  shiftPop: number; // 0..1 exhaust flame/bark pulse on quickshifter shift
+  exhaustPop: number; // 0..1 combined backfire pop (shift + decel crackle + boost boom)
+  frontSuspComp: number; // 0..0.095 m front USD fork compression
+  rearSuspComp: number; // 0..0.085 m rear monoshock compression
   surfaceType: SurfaceType;
 }
+
+const GEAR_MAX_KMH = [0, 38, 74, 110, 144, 176, 232] as const;
+const GEAR_TORQUE_MUL = [0.85, 1.32, 1.15, 1.02, 0.92, 0.84, 0.76] as const;
+const GEAR_MIN_KMH = [0, 0, 22, 48, 76, 106, 136] as const;
 
 /**
  * Stage 2 Motorcycle Physics Engine:
@@ -48,6 +56,15 @@ export class MotorcyclePhysics {
   public readonly state: PhysicsState;
   private readonly colliderScratch: WorldCollider[] = [];
   private wheelieVel = 0;
+  private steerInputFiltered = 0;
+  private shiftTimer = 0;
+  private shiftCooldown = 0;
+  private lastThrottle = 0;
+  private decelPopCooldown = 0;
+  private wasBoosting = false;
+  private bumpPhase = 0;
+  private frontSuspVel = 0;
+  private rearSuspVel = 0;
 
   constructor() {
     this.state = {
@@ -72,6 +89,10 @@ export class MotorcyclePhysics {
       impactStrength: 0,
       gear: 1,
       rpmNormalized: 0.14,
+      shiftPop: 0,
+      exhaustPop: 0,
+      frontSuspComp: 0.012,
+      rearSuspComp: 0.012,
       surfaceType: 'road',
     };
   }
@@ -84,6 +105,7 @@ export class MotorcyclePhysics {
     this.state.travelHeading = VEHICLE_CONFIG.spawnHeading;
     this.state.speed = 0;
     this.state.steerAngle = 0;
+    this.steerInputFiltered = 0;
     this.state.leanAngle = 0;
     this.state.pitchAngle = 0;
     this.state.wheelieAngle = 0;
@@ -98,6 +120,17 @@ export class MotorcyclePhysics {
     this.state.impactStrength = 0;
     this.state.gear = 1;
     this.state.rpmNormalized = 0.14;
+    this.state.shiftPop = 0;
+    this.state.exhaustPop = 0;
+    this.state.frontSuspComp = 0.012;
+    this.state.rearSuspComp = 0.012;
+    this.frontSuspVel = 0;
+    this.rearSuspVel = 0;
+    this.shiftTimer = 0;
+    this.shiftCooldown = 0;
+    this.lastThrottle = 0;
+    this.decelPopCooldown = 0;
+    this.wasBoosting = false;
     this.state.surfaceType = 'road';
   }
 
@@ -119,20 +152,58 @@ export class MotorcyclePhysics {
     const canBoost = input.boost && input.throttle > 0.15 && s.speed > 2.5 && s.boostFuel > 0.04;
     s.boosting = canBoost;
     if (canBoost) {
-      s.boostFuel = Math.max(0, s.boostFuel - dt * 0.28);
+      s.boostFuel = Math.max(0, s.boostFuel - dt * 0.25);
     } else {
-      // Regenerate smoothly while cruising or drifting
-      const regenRate = Math.abs(s.driftSlip) > 0.08 ? 0.24 : 0.11;
+      const regenRate = Math.abs(s.driftSlip) > 0.06 ? 0.26 : 0.12;
       s.boostFuel = Math.min(1, s.boostFuel + dt * regenRate);
     }
 
-    // 2. Longitudinal acceleration, braking, drift drag & aero drag
+    // 2. Longitudinal acceleration with progressive torque taper, ABS braking & drag
     let accel = 0;
     s.braking = false;
+    const maxSpeed = VEHICLE_CONFIG.maxSpeedMs * (s.boosting ? 1.24 : isOffroad ? 0.66 : 1.0);
+
+    // Advance quickshifter & exhaust backfire pop timers
+    this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+    this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
+    this.decelPopCooldown = Math.max(0, this.decelPopCooldown - dt);
+    s.shiftPop = Math.max(0, s.shiftPop - dt * 5.2);
+    s.exhaustPop = Math.max(0, s.exhaustPop - dt * 4.8);
+
+    // Boost ignition boom
+    if (canBoost && !this.wasBoosting) {
+      s.exhaustPop = Math.max(s.exhaustPop, 0.96);
+    }
+    this.wasBoosting = canBoost;
+
+    // Deceleration / throttle-chop overrun exhaust crackle bangs
+    const choppedThrottle = this.lastThrottle > 0.42 && input.throttle < 0.12 && s.rpmNormalized > 0.46;
+    if (choppedThrottle && this.decelPopCooldown <= 0) {
+      s.exhaustPop = Math.max(s.exhaustPop, 0.68 + s.rpmNormalized * 0.28);
+      this.decelPopCooldown = 0.16 + Math.random() * 0.18;
+    } else if (
+      input.throttle < 0.08 &&
+      s.rpmNormalized > 0.5 &&
+      this.decelPopCooldown <= 0 &&
+      Math.random() < dt * 3.4
+    ) {
+      s.exhaustPop = Math.max(s.exhaustPop, 0.52 + Math.random() * 0.34);
+      this.decelPopCooldown = 0.22 + Math.random() * 0.28;
+    }
+    this.lastThrottle = input.throttle;
 
     if (input.throttle > 0.01) {
-      const boostMul = s.boosting ? 1.62 : 1.0;
-      accel += VEHICLE_CONFIG.acceleration * input.throttle * boostMul * (isOffroad ? 0.78 : 1.0);
+      const gearMul = GEAR_TORQUE_MUL[Math.max(0, Math.min(6, s.gear))] ?? 1.0;
+      const shiftCut = this.shiftTimer > 0 ? 0.18 : 1.0;
+      const speedNorm = THREE.MathUtils.clamp(Math.abs(s.speed) / Math.max(maxSpeed, 1), 0, 1);
+      const torqueCurve = (1.06 - speedNorm * 0.24) * gearMul * shiftCut;
+      const boostMul = s.boosting ? 1.48 : 1.0;
+      accel +=
+        VEHICLE_CONFIG.acceleration *
+        input.throttle *
+        torqueCurve *
+        boostMul *
+        (isOffroad ? 0.78 : 1.0);
     }
 
     if (input.brake > 0.01) {
@@ -146,18 +217,24 @@ export class MotorcyclePhysics {
     }
 
     if (input.drift && s.speed > 4.0) {
-      accel -= 8.8 * gripFactor;
+      accel -= 6.8 * gripFactor;
       s.braking = true;
     }
 
+    // Gentle natural engine braking when coasting off-throttle
+    const engineBrake =
+      input.throttle < 0.05 && input.brake < 0.05 && Math.abs(s.speed) > 0.5
+        ? Math.sign(s.speed) * 1.4
+        : 0;
+
     const drag =
+      engineBrake +
       VEHICLE_CONFIG.rollingDrag * (isOffroad ? 2.4 : 1.0) * Math.sign(s.speed) +
       VEHICLE_CONFIG.aeroDrag * s.speed * Math.abs(s.speed);
     if (Math.abs(s.speed) > 0.01 || Math.abs(accel) > 0.01) {
       accel -= drag;
     }
 
-    const maxSpeed = VEHICLE_CONFIG.maxSpeedMs * (s.boosting ? 1.24 : isOffroad ? 0.65 : 1.0);
     s.speed = THREE.MathUtils.clamp(
       s.speed + accel * dt,
       VEHICLE_CONFIG.maxReverseMs,
@@ -170,53 +247,92 @@ export class MotorcyclePhysics {
 
     s.acceleration = (s.speed - prevSpeed) / Math.max(dt, 1e-4);
 
-    // 3. Speed-sensitive steering
+    // 3. Crisp, responsive steering filter (instant turn-in, snappy reversal & self-centering)
+    const reversingDirection =
+      Math.abs(input.steer) > 0.05 &&
+      Math.sign(input.steer) !== Math.sign(this.steerInputFiltered) &&
+      Math.abs(this.steerInputFiltered) > 0.06;
+    const filterLambda =
+      Math.abs(input.steer) > 0.02
+        ? reversingDirection
+          ? 16.0
+          : VEHICLE_CONFIG.steerSpeed
+        : VEHICLE_CONFIG.steerReturnSpeed;
+    this.steerInputFiltered = THREE.MathUtils.damp(
+      this.steerInputFiltered,
+      input.steer,
+      filterLambda,
+      dt,
+    );
+
+    // Nearly linear response so quick taps register cleanly and held turns feel effortless
+    const steerCurved =
+      Math.sign(this.steerInputFiltered) * Math.pow(Math.abs(this.steerInputFiltered), 1.12);
+
     const absSpeed = Math.abs(s.speed);
-    const speedFactor = THREE.MathUtils.clamp(1.0 - absSpeed / 74, 0.28, 1.0);
-    const driftSteerBonus = input.drift && absSpeed > 5 ? 1.28 : 1.0;
-    const targetSteer = input.steer * VEHICLE_CONFIG.maxSteerAngle * speedFactor * driftSteerBonus;
-    const steerLambda =
-      Math.abs(input.steer) > 0.02 ? VEHICLE_CONFIG.steerSpeed : VEHICLE_CONFIG.steerReturnSpeed;
-    s.steerAngle = THREE.MathUtils.damp(s.steerAngle, targetSteer, steerLambda, dt);
+    const visualSteerScale = THREE.MathUtils.clamp(1.0 - absSpeed / 75, 0.36, 1.0);
+    const targetSteer = steerCurved * VEHICLE_CONFIG.maxSteerAngle * visualSteerScale;
+    s.steerAngle = THREE.MathUtils.damp(s.steerAngle, targetSteer, 16.0, dt);
 
-    // 4. Drift slip angle calculation
-    const driftingNow = input.drift && absSpeed > 6.0 && Math.abs(s.steerAngle) > 0.05;
+    // 4. Lean angle driven smoothly by progressive steer input
+    const turnIntensity = THREE.MathUtils.clamp(absSpeed / 6.5, 0, 1);
+    const driftingNow = input.drift && absSpeed > 5.0 && Math.abs(steerCurved) > 0.06;
+    const maxAllowedLean = driftingNow
+      ? Math.min(0.7, VEHICLE_CONFIG.maxLeanAngle + 0.06)
+      : VEHICLE_CONFIG.maxLeanAngle;
+    const targetLean =
+      steerCurved * maxAllowedLean * turnIntensity * (s.speed >= -0.2 ? 1 : -0.45);
+    s.leanAngle = THREE.MathUtils.damp(
+      s.leanAngle,
+      THREE.MathUtils.clamp(targetLean, -maxAllowedLean, maxAllowedLean),
+      VEHICLE_CONFIG.leanDamping,
+      dt,
+    );
+
+    // 5. Controlled drift rear slip (easy to initiate, hold, and exit)
     const targetSlip = driftingNow
-      ? THREE.MathUtils.clamp(input.steer * 0.34 * Math.min(1, absSpeed / 18), -0.36, 0.36)
+      ? THREE.MathUtils.clamp(steerCurved * 0.32 * Math.min(1, absSpeed / 14), -0.34, 0.34)
       : 0;
-    s.driftSlip = THREE.MathUtils.damp(s.driftSlip, targetSlip, driftingNow ? 6.5 : 8.0, dt);
+    s.driftSlip = THREE.MathUtils.damp(s.driftSlip, targetSlip, driftingNow ? 7.5 : 11.5, dt);
 
-    // 5. Yaw update (drift kicks rear out so yaw rate increases cleanly)
-    if (absSpeed > 0.05) {
-      const yawGain = driftingNow ? 1.48 : 1.0;
-      const yawRate = (s.speed / VEHICLE_CONFIG.wheelbase) * Math.tan(s.steerAngle) * yawGain;
+    // 6. Balanced agile turn rate across ALL city speeds (fixes sluggish high-speed understeer!)
+    if (absSpeed > 0.08) {
+      const dirSign = Math.sign(s.speed);
+      // Nimble low-speed maneuvering (U-turns & traffic filtering)
+      const lowSpeedFactor = THREE.MathUtils.clamp(absSpeed / 7.5, 0, 1);
+      // Smoothly tapers from 2.25 rad/s at city speeds down to 1.25 rad/s at top speed
+      const speedRatio = THREE.MathUtils.clamp((absSpeed - 12) / 42, 0, 1);
+      const maxTurnRate = THREE.MathUtils.lerp(2.25, 1.25, speedRatio);
+      const driftBoost = driftingNow ? 1.38 : 1.0;
+      const surfaceGrip = isOffroad ? 0.85 : 1.0;
+      const yawRate = dirSign * steerCurved * maxTurnRate * lowSpeedFactor * driftBoost * surfaceGrip;
       s.travelHeading += yawRate * dt;
     }
 
-    // Visual heading leads travel direction by the drift slip angle
+    // Visual heading leads travel direction subtly during drift
     s.heading = s.travelHeading + s.driftSlip;
 
-    // 6. Planar integration along travelHeading
+    // 7. Planar integration along travelHeading
     const forwardX = Math.sin(s.travelHeading);
     const forwardZ = Math.cos(s.travelHeading);
     s.x += forwardX * s.speed * dt;
     s.z += forwardZ * s.speed * dt;
 
-    // 7. Resolve collisions with buildings + moving traffic
+    // 8. Resolve collisions with buildings + moving traffic
     const impact = this.resolveCollisions(getCollidersNear);
     s.collided = impact > 0.01;
     s.impactStrength = impact;
 
-    // 8. Ground height following
+    // 9. Ground height following
     const targetGroundY = getGroundHeight(s.x, s.z);
     s.y = THREE.MathUtils.damp(s.y, targetGroundY, 16, dt);
 
-    // 9. Skid intensity (for smoke, skid marks, and tire screech audio)
+    // 10. Skid intensity (for smoke, skid marks, and tire screech audio)
     const hardBrakeSkid = input.brake > 0.6 && s.speed > 11 ? 0.65 : 0;
     const driftSkid = driftingNow
-      ? THREE.MathUtils.clamp(0.45 + Math.abs(s.driftSlip) * 1.9, 0, 1)
+      ? THREE.MathUtils.clamp(0.42 + Math.abs(s.driftSlip) * 1.9, 0, 1)
       : input.drift && absSpeed > 5
-        ? 0.52
+        ? 0.48
         : 0;
     s.skidIntensity = THREE.MathUtils.damp(
       s.skidIntensity,
@@ -225,38 +341,57 @@ export class MotorcyclePhysics {
       dt,
     );
 
-    // 10. Lean angle into corner (slightly deeper when drifting)
-    const turnIntensity = THREE.MathUtils.clamp(absSpeed / 14, 0, 1);
-    const driftLeanMul = driftingNow ? 1.18 : 1.0;
-    const targetLean =
-      s.steerAngle * 1.48 * turnIntensity * driftLeanMul * (s.speed >= -0.2 ? 1 : -0.4);
-    s.leanAngle = THREE.MathUtils.damp(
-      s.leanAngle,
-      THREE.MathUtils.clamp(targetLean, -VEHICLE_CONFIG.maxLeanAngle, VEHICLE_CONFIG.maxLeanAngle),
-      VEHICLE_CONFIG.leanDamping,
-      dt,
-    );
-
-    // 11. Wheelie spring dynamics (manual wheelie key or strong low-gear boost launch)
+    // 11. Wheelie & physical front/rear suspension spring-damper compression
     const wantsWheelie =
       (input.wheelie && s.speed > 4.5 && !input.brake && !input.drift) ||
-      (s.boosting && s.speed > 4 && s.speed < 24 && input.throttle > 0.5);
+      (s.boosting && s.speed > 4 && s.speed < 22 && input.throttle > 0.5);
     const targetWheelie = wantsWheelie
       ? input.wheelie
-        ? THREE.MathUtils.clamp(0.32 + (s.speed / 35) * 0.14, 0.28, 0.48)
-        : 0.22
+        ? THREE.MathUtils.clamp(0.3 + (s.speed / 36) * 0.14, 0.26, 0.46)
+        : 0.18
       : 0;
 
-    // Second-order spring gives natural lift & soft fork rebound on landing
+    const prevWheelie = s.wheelieAngle;
     const stiffness = wantsWheelie ? 22 : 34;
-    const damping = wantsWheelie ? 6.5 : 8.2;
+    const damping = wantsWheelie ? 6.8 : 8.5;
     const springAcc = (targetWheelie - s.wheelieAngle) * stiffness - this.wheelieVel * damping;
     this.wheelieVel += springAcc * dt;
-    s.wheelieAngle = Math.max(0, Math.min(0.54, s.wheelieAngle + this.wheelieVel * dt));
+    s.wheelieAngle = Math.max(0, Math.min(0.52, s.wheelieAngle + this.wheelieVel * dt));
 
-    // Suspension squat/dive combined with negative X nose-up wheelie pitch
+    // Wheelie touchdown bump compresses front forks sharply
+    const landedHard = prevWheelie > 0.04 && s.wheelieAngle <= 0.015;
+    if (landedHard) {
+      this.frontSuspVel += 0.9;
+    }
+
+    // Subtle speed-scaled road texture ripple (stronger on sidewalk/grass)
+    this.bumpPhase += dt * (4 + absSpeed * 1.45);
+    const surfaceRipple = isOffroad ? 0.028 : s.surfaceType === 'sidewalk' ? 0.014 : 0.004;
+    const frontBump = Math.sin(this.bumpPhase) * surfaceRipple * Math.min(1, absSpeed / 12);
+    const rearBump = Math.sin(this.bumpPhase - 1.3) * surfaceRipple * Math.min(1, absSpeed / 12);
+
+    // Braking dives front fork down; accelerating squats rear monoshock down
+    const targetFrontComp = THREE.MathUtils.clamp(
+      0.012 + Math.max(0, -s.acceleration) * 0.0036 - Math.max(0, s.acceleration) * 0.001 + frontBump - s.wheelieAngle * 0.06,
+      0,
+      0.095,
+    );
+    const targetRearComp = THREE.MathUtils.clamp(
+      0.012 + Math.max(0, s.acceleration) * 0.0038 + s.wheelieAngle * 0.055 + rearBump - Math.max(0, -s.acceleration) * 0.0012,
+      0,
+      0.085,
+    );
+
+    const fAcc = (targetFrontComp - s.frontSuspComp) * 85 - this.frontSuspVel * 11;
+    this.frontSuspVel += fAcc * dt;
+    s.frontSuspComp = THREE.MathUtils.clamp(s.frontSuspComp + this.frontSuspVel * dt, 0, 0.098);
+
+    const rAcc = (targetRearComp - s.rearSuspComp) * 78 - this.rearSuspVel * 10.5;
+    this.rearSuspVel += rAcc * dt;
+    s.rearSuspComp = THREE.MathUtils.clamp(s.rearSuspComp + this.rearSuspVel * dt, 0, 0.088);
+
     const suspTarget = THREE.MathUtils.clamp(
-      -s.acceleration * 0.0036,
+      (s.rearSuspComp - s.frontSuspComp) * 1.35 - s.acceleration * 0.0022,
       -VEHICLE_CONFIG.pitchSquatMax,
       -VEHICLE_CONFIG.pitchDiveMax,
     );
@@ -266,29 +401,61 @@ export class MotorcyclePhysics {
     // 12. Wheel rotation synced to ground speed
     s.wheelSpin += (s.speed / VEHICLE_CONFIG.wheelRadius) * dt;
 
-    // 13. Simulated gearbox readout
+    // 13. Realistic 6-speed gearbox with hysteresis, powerband drop & quickshifter pop
     const speedKmh = absSpeed * 3.6;
     if (s.speed < -0.2) {
       s.gear = 0;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.18 + speedKmh / 28, 0.14, 0.72);
-    } else if (speedKmh < 34) {
-      s.gear = 1;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.14 + (speedKmh / 34) * 0.8, 0.14, 0.98);
-    } else if (speedKmh < 68) {
-      s.gear = 2;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.35 + ((speedKmh - 34) / 34) * 0.6, 0.3, 0.98);
-    } else if (speedKmh < 104) {
-      s.gear = 3;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.4 + ((speedKmh - 68) / 36) * 0.56, 0.35, 0.98);
-    } else if (speedKmh < 138) {
-      s.gear = 4;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.44 + ((speedKmh - 104) / 34) * 0.52, 0.38, 0.98);
-    } else if (speedKmh < 172) {
-      s.gear = 5;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.48 + ((speedKmh - 138) / 34) * 0.48, 0.42, 0.98);
+      s.rpmNormalized = THREE.MathUtils.clamp(0.18 + speedKmh / 26, 0.14, 0.78);
     } else {
-      s.gear = 6;
-      s.rpmNormalized = THREE.MathUtils.clamp(0.55 + ((speedKmh - 172) / 55) * 0.44, 0.48, 1.0);
+      if (s.gear < 1) s.gear = 1;
+      const g = s.gear;
+      const maxKmh = GEAR_MAX_KMH[g];
+      const minKmh = GEAR_MIN_KMH[g];
+      const rawRpm = THREE.MathUtils.clamp(
+        0.16 + ((speedKmh - minKmh) / Math.max(12, maxKmh - minKmh)) * 0.84,
+        0.14,
+        1.0,
+      );
+
+      // Upshift smoothly near redline with quickshifter ignition cut & exhaust pop
+      if (
+        this.shiftCooldown <= 0 &&
+        g < 6 &&
+        rawRpm >= 0.94 &&
+        input.throttle > 0.2 &&
+        speedKmh > maxKmh * 0.91
+      ) {
+        s.gear = g + 1;
+        this.shiftTimer = 0.105;
+        this.shiftCooldown = 0.24;
+        s.shiftPop = 1.0;
+        s.exhaustPop = 1.0;
+        s.acceleration *= 0.25;
+      } else if (
+        this.shiftCooldown <= 0 &&
+        g > 1 &&
+        (rawRpm <= 0.36 || speedKmh < minKmh + 4)
+      ) {
+        s.gear = g - 1;
+        this.shiftTimer = 0.085;
+        this.shiftCooldown = 0.2;
+        s.shiftPop = 0.78;
+        s.exhaustPop = Math.max(s.exhaustPop, 0.88);
+      }
+
+      const ng = s.gear;
+      const targetRpm = THREE.MathUtils.clamp(
+        0.15 +
+          ((speedKmh - GEAR_MIN_KMH[ng]) / Math.max(12, GEAR_MAX_KMH[ng] - GEAR_MIN_KMH[ng])) * 0.85,
+        0.14,
+        1.0,
+      );
+      s.rpmNormalized = THREE.MathUtils.damp(
+        s.rpmNormalized,
+        targetRpm,
+        this.shiftTimer > 0 ? 18 : 11,
+        dt,
+      );
     }
   }
 

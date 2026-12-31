@@ -49,6 +49,10 @@ export class VehicleController {
       gear: s.gear,
       rpmNormalized: s.rpmNormalized,
       boostFuel: s.boostFuel,
+      shiftPop: s.shiftPop,
+      exhaustPop: s.exhaustPop,
+      frontSuspComp: s.frontSuspComp,
+      rearSuspComp: s.rearSuspComp,
     });
   }
 }

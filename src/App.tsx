@@ -37,7 +37,7 @@ export default function App() {
     <div className="relative h-full w-full overflow-hidden bg-[#0b0f16]">
       <div
         ref={mountRef}
-        className="absolute inset-0 h-full w-full"
+        className="absolute inset-0 h-full w-full touch-none select-none cursor-grab active:cursor-grabbing"
         onContextMenu={(e) => e.preventDefault()}
       />
 
